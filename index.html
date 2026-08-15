@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chisel — describe a part, get a printable one</title>
+<style>
+  :root{
+    --bg:#12130f; --panel:#191a15; --line:#2b2d24;
+    --ink:#e6e4d9; --dim:#8a8b7c; --amber:#e0a42b; --red:#d4644a;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--bg); color:var(--ink); font-family:var(--mono);
+    font-size:13px; line-height:1.5; display:grid; grid-template-columns:380px 1fr;
+    overflow:hidden;
+  }
+  @media(max-width:820px){ body{grid-template-columns:1fr; grid-template-rows:auto 1fr; overflow:auto} }
+
+  /* ── left rail ─────────────────────────────── */
+  aside{
+    background:var(--panel); border-right:1px solid var(--line);
+    display:flex; flex-direction:column; min-height:0;
+  }
+  header{padding:18px 18px 14px; border-bottom:1px solid var(--line)}
+  h1{font-size:15px; font-weight:600; letter-spacing:.14em; text-transform:uppercase}
+  h1 span{color:var(--amber)}
+  .tag{color:var(--dim); font-size:11px; margin-top:5px; letter-spacing:.02em}
+
+  form{padding:16px 18px; border-bottom:1px solid var(--line)}
+  textarea{
+    width:100%; height:76px; resize:none; background:var(--bg); color:var(--ink);
+    border:1px solid var(--line); border-radius:3px; padding:9px 10px;
+    font:inherit; outline:none;
+  }
+  textarea:focus{border-color:var(--amber)}
+  .row{display:flex; gap:8px; align-items:center; margin-top:10px}
+  button{
+    font:inherit; font-weight:600; letter-spacing:.08em; text-transform:uppercase;
+    background:var(--amber); color:#1a1608; border:0; border-radius:3px;
+    padding:8px 16px; cursor:pointer;
+  }
+  button:disabled{opacity:.4; cursor:default}
+  button.ghost{background:transparent; color:var(--dim); border:1px solid var(--line)}
+  .hint{color:var(--dim); font-size:11px; margin-left:auto}
+
+  .chips{padding:14px 18px; border-bottom:1px solid var(--line)}
+  .chips b{color:var(--dim); font-size:10px; letter-spacing:.16em; text-transform:uppercase}
+  .chip{
+    display:block; width:100%; text-align:left; margin-top:7px; padding:6px 9px;
+    background:transparent; border:1px solid var(--line); border-radius:3px;
+    color:var(--ink); font:inherit; text-transform:none; letter-spacing:0;
+    font-weight:400; cursor:pointer;
+  }
+  .chip:hover{border-color:var(--amber); color:var(--amber)}
+
+  .code{flex:1; min-height:0; overflow:auto; padding:14px 18px}
+  .code b{color:var(--dim); font-size:10px; letter-spacing:.16em; text-transform:uppercase}
+  pre{white-space:pre-wrap; word-break:break-word; color:var(--dim); margin-top:8px; font-size:12px}
+  pre.err{color:var(--red)}
+
+  /* ── viewport ──────────────────────────────── */
+  main{position:relative; min-height:0}
+  canvas{display:block}
+  #status{
+    position:absolute; left:18px; bottom:16px; color:var(--dim); font-size:11px;
+    letter-spacing:.04em; pointer-events:none;
+  }
+  #status.busy{color:var(--amber)}
+  #dl{
+    position:absolute; right:18px; bottom:16px; display:none;
+    text-decoration:none; color:var(--ink); border:1px solid var(--line);
+    background:var(--panel); padding:7px 14px; border-radius:3px;
+    font-size:11px; letter-spacing:.1em; text-transform:uppercase;
+  }
+  #dl:hover{border-color:var(--amber); color:var(--amber)}
+</style>
+</head>
+<body>
+<aside>
+  <header>
+    <h1>Chi<span>s</span>el</h1>
+    <div class="tag">Describe a part. Get a printable one.</div>
+  </header>
+
+  <form id="f">
+    <textarea id="p" placeholder="a hex bolt, M8, 30mm shank, 20mm head across flats"></textarea>
+    <div class="row">
+      <button id="go">Build</button>
+      <button id="clear" class="ghost" type="button">Reset</button>
+      <span class="hint">⌘↵</span>
+    </div>
+  </form>
+
+  <div class="chips">
+    <b>Try</b>
+    <button class="chip">a 40mm cube with a 12mm bore through it and 4mm rounded edges</button>
+    <button class="chip">a bracket: 60×40×5mm L-plate, two 6mm bolt holes per leg</button>
+    <button class="chip">a spur gear, 24 teeth, 3mm thick, 6mm center bore</button>
+    <button class="chip">a threaded knurled knob 25mm across, 12mm tall</button>
+  </div>
+
+  <div class="code">
+    <b>CADQuery</b>
+    <pre id="src">// nothing built yet</pre>
+  </div>
+</aside>
+
+<main>
+  <div id="status">ready</div>
+  <a id="dl" download="model.stl">Download STL</a>
+</main>
+
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {STLLoader} from 'three/addons/loaders/STLLoader.js';
+
+const main = document.querySelector('main');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x12130f);
+
+const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
+cam.position.set(90, 70, 110);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(devicePixelRatio);
+main.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(cam, renderer.domElement);
+controls.enableDamping = true;
+
+scene.add(new THREE.HemisphereLight(0xf0ead8, 0x24261c, 1.6));
+const key = new THREE.DirectionalLight(0xffffff, 1.5);
+key.position.set(60, 120, 80); scene.add(key);
+
+const grid = new THREE.GridHelper(400, 40, 0x3a3d2e, 0x22241b);
+scene.add(grid);
+
+const mat = new THREE.MeshStandardMaterial({color:0xd8d4c2, metalness:0.25, roughness:0.55, flatShading:false});
+let mesh = null;
+
+function fit(geom){
+  if (mesh) { scene.remove(mesh); mesh.geometry.dispose(); }
+  geom.computeVertexNormals();
+  geom.center();
+  mesh = new THREE.Mesh(geom, mat);
+  mesh.rotation.x = -Math.PI/2;          // CAD Z-up → three Y-up
+  scene.add(mesh);
+
+  const r = geom.boundingSphere?.radius ?? 50;
+  const d = r * 3.2;
+  cam.position.set(d*0.6, d*0.5, d*0.7);
+  controls.target.set(0,0,0);
+  cam.near = r/100; cam.far = r*100; cam.updateProjectionMatrix();
+  grid.scale.setScalar(Math.max(0.25, r/60));
+}
+
+function resize(){
+  const {clientWidth:w, clientHeight:h} = main;
+  renderer.setSize(w, h, false);
+  cam.aspect = w/h; cam.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(main); resize();
+
+(function loop(){ requestAnimationFrame(loop); controls.update(); renderer.render(scene, cam); })();
+
+// ── wiring ────────────────────────────────────
+const f = document.getElementById('f');
+const p = document.getElementById('p');
+const go = document.getElementById('go');
+const src = document.getElementById('src');
+const status = document.getElementById('status');
+const dl = document.getElementById('dl');
+const loader = new STLLoader();
+let prevCode = null;
+
+function say(t, busy){ status.textContent = t; status.className = busy ? 'busy' : ''; }
+
+document.querySelectorAll('.chip').forEach(c =>
+  c.onclick = () => { p.value = c.textContent.trim(); p.focus(); });
+
+document.getElementById('clear').onclick = () => {
+  prevCode = null; p.value = ''; src.className = ''; src.textContent = '// nothing built yet';
+  if (mesh) { scene.remove(mesh); mesh = null; }
+  dl.style.display = 'none'; say('ready');
+};
+
+p.onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) f.requestSubmit(); };
+
+f.onsubmit = async e => {
+  e.preventDefault();
+  const prompt = p.value.trim();
+  if (!prompt) return;
+
+  go.disabled = true; dl.style.display = 'none';
+  say(prevCode ? 'revising…' : 'thinking…', true);
+
+  try {
+    const r = await fetch('/gen', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({prompt, prev_code: prevCode})
+    });
+    const d = await r.json();
+    src.textContent = d.code || '';
+    if (d.error) { src.className = 'err'; src.textContent = d.code + '\n\n# ' + d.error; say('failed — try rewording'); return; }
+
+    src.className = '';
+    prevCode = d.code;
+    say('meshing…', true);
+    fit(await loader.loadAsync(d.stl));
+    dl.href = d.stl; dl.style.display = 'block';
+    say('built — drag to orbit, scroll to zoom');
+    p.value = ''; p.placeholder = 'now change it: "make the walls 3mm"';
+  } catch (err) {
+    say('error: ' + err.message);
+  } finally {
+    go.disabled = false;
+  }
+};
+</script>
+</body>
+</html>
